@@ -10,11 +10,11 @@ license.workspace = true
 [dependencies]
 dzygar-bridge = { path = "../dzygar-bridge" }
 dzygar-flow = { path = "../dzygar-flow" }
+dzygar-snapshot = { path = "../dzygar-snapshot" }
 
 [dev-dependencies]
 dzygar-core = { path = "../dzygar-core" }
 dzygar-decimal = { path = "../dzygar-decimal" }
-dzygar-snapshot = { path = "../dzygar-snapshot" }
 dzygar-world = { path = "../dzygar-world" }
 
 [[example]]

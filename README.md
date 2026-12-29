@@ -94,7 +94,11 @@ const save = game.save();
 
 ### Very large worlds
 
-Two optional `RuleSet` hooks help when a world has hundreds of thousands of rows: `run_in_place` updates columns without building patches, and `hash_due` hashes the state less often than every tick.
+Optional `RuleSet` hooks help when a world has hundreds of thousands of rows:
+
+- `run_in_place` updates columns without building patches.
+- `hash_due` hashes the state less often than every tick.
+- `encode_snapshot_part` and `snapshot_loader` save and restore in pieces, so memory stays close to the size of the world. The file is the same either way.
 
 ## Determinism rules
 

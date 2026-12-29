@@ -9,6 +9,7 @@ pub mod bytes;
 pub mod codec;
 pub mod manifest;
 pub mod save;
+pub mod stream;
 
 pub use bytes::{ByteReader, ByteWriter};
 pub use codec::{CODEC_RAW, CODEC_ZSTD, compress_snapshot, decompress_snapshot};

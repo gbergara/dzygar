@@ -3,6 +3,17 @@
 
 const text = new TextDecoder();
 const NONE = new Uint8Array(0);
+const PIECE = 65536;
+
+const join = (pieces) => {
+  const all = new Uint8Array(pieces.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of pieces) {
+    all.set(p, at);
+    at += p.length;
+  }
+  return all;
+};
 
 /** @param {WebAssembly.Module | BufferSource} source */
 export async function loadDzygar(source) {
@@ -22,6 +33,8 @@ export async function loadDzygar(source) {
     return out;
   };
 
+  const feed = (piece) => answer(x.dz_restore_piece(lend(piece), piece.length));
+
   return {
     start(init = NONE) {
       answer(x.dz_start(lend(init), init.length));
@@ -31,11 +44,39 @@ export async function loadDzygar(source) {
     },
     advance: (ticks = 1) => answer(x.dz_advance(ticks)),
     query: (kind, args = NONE) => answer(x.dz_query(kind, lend(args), args.length)),
-    save: () => answer(x.dz_save()),
+    *savePieces() {
+      for (let first = 1; ; first = 0) {
+        const piece = answer(x.dz_save(first));
+        if (!piece.length) return;
+        yield piece;
+      }
+    },
+    save() {
+      return join([...this.savePieces()]);
+    },
+    saveStream() {
+      const pieces = this.savePieces();
+      return new ReadableStream(
+        {
+          pull(to) {
+            const { value, done } = pieces.next();
+            if (done) to.close();
+            else to.enqueue(value);
+          },
+        },
+        { highWaterMark: 0 },
+      );
+    },
     restore(init, save) {
-      const a = lend(init);
-      const b = lend(save);
-      answer(x.dz_restore(a, init.length, b, save.length));
+      answer(x.dz_restore_start(lend(init), init.length));
+      for (let at = 0; at < save.length; at += PIECE) feed(save.subarray(at, at + PIECE));
+      answer(x.dz_restore_done());
+    },
+    async restoreStream(init, stream) {
+      answer(x.dz_restore_start(lend(init), init.length));
+      const from = stream.getReader();
+      for (let r = await from.read(); !r.done; r = await from.read()) feed(r.value);
+      answer(x.dz_restore_done());
     },
     hash: () => Array.from(answer(x.dz_hash()), (b) => b.toString(16).padStart(2, "0")).join(""),
     tick: () => x.dz_tick(),

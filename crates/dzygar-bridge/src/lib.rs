@@ -9,10 +9,11 @@
 use dzygar_core::GameProfile;
 use dzygar_core::hash::StateHash;
 use dzygar_flow::{
-    Command, CommandQueue, RuleSet, Scheduler, SimError, TickConfig, TickReport,
+    Command, CommandQueue, RuleSet, Scheduler, SimError, SnapshotLoader, TickConfig, TickReport,
     advance_tick_with_delta,
 };
 use dzygar_proto::{WorldDelta, WorldHeader};
+use dzygar_snapshot::stream::{SaveReader, SaveWriter};
 use dzygar_snapshot::{
     SNAPSHOT_SCHEMA, SaveManifest, SnapshotError, SnapshotMeta, decode_bundle, decode_snapshot,
     encode_bundle, encode_snapshot,
@@ -73,6 +74,83 @@ pub struct SnapshotInfo {
     pub manifest: SaveManifest,
     pub raw_bytes: usize,
     pub encoded_bytes: usize,
+}
+
+/// Restores a session from a save that arrives in pieces, with the same checks as
+/// [`Session::restore_bundle`].
+pub struct Restore<R: RuleSet> {
+    reader: SaveReader,
+    loader: Box<dyn SnapshotLoader<R::World>>,
+    cfg: TickConfig,
+    wasm_hash: [u8; 32],
+}
+
+/// For games without their own loader: collect everything, then decode.
+struct Collect<R: RuleSet>(Vec<u8>, core::marker::PhantomData<R>);
+
+impl<R: RuleSet> SnapshotLoader<R::World> for Collect<R> {
+    fn push(&mut self, bytes: &[u8]) -> Result<(), SimError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+    fn finish(self: Box<Self>) -> Result<R::World, SimError> {
+        R::decode_snapshot(&self.0)
+    }
+}
+
+impl<R: RuleSet + 'static> Restore<R> {
+    pub fn new(cfg: TickConfig, wasm_hash: [u8; 32]) -> Self {
+        Self {
+            reader: SaveReader::new(cfg.profile),
+            loader: R::snapshot_loader()
+                .unwrap_or_else(|| Box::new(Collect::<R>(Vec::new(), core::marker::PhantomData))),
+            cfg,
+            wasm_hash,
+        }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) -> Result<(), BridgeError> {
+        let (cfg, wasm_hash, loader) = (&self.cfg, &self.wasm_hash, &mut self.loader);
+        let mut failed = None;
+        let done = self.reader.push(
+            bytes,
+            &mut |manifest| check_pins(manifest, cfg, wasm_hash),
+            &mut |content| {
+                loader.push(content).map_err(|e| {
+                    failed = Some(e);
+                    SnapshotError::Corrupt("world")
+                })
+            },
+        );
+        match failed {
+            Some(e) => Err(e.into()),
+            None => Ok(done?),
+        }
+    }
+
+    pub fn finish(self) -> Result<Session<R>, BridgeError> {
+        let manifest = self.reader.finish()?;
+        Ok(Session {
+            world: self.loader.finish()?,
+            sched: Scheduler::from_state(manifest.tick, manifest.rev),
+            cmds: CommandQueue::new(),
+            cfg: self.cfg,
+            wasm_hash: self.wasm_hash,
+        })
+    }
+}
+
+fn check_pins(m: &SaveManifest, cfg: &TickConfig, wasm: &[u8; 32]) -> Result<(), SnapshotError> {
+    m.check_compatible(
+        SNAPSHOT_SCHEMA,
+        cfg.rule_version,
+        &cfg.pack_hash,
+        Some(wasm),
+    )?;
+    if m.seed != cfg.seed {
+        return Err(SnapshotError::Mismatch("seed"));
+    }
+    Ok(())
 }
 
 /// Owns `World` for one campaign behind the worker protocol.
@@ -213,7 +291,14 @@ impl<R: RuleSet> Session<R> {
     /// negative = codec default (Zstd when compiled in, raw otherwise).
     pub fn snapshot_bundle(&self, zstd_level: i32) -> Result<(Vec<u8>, SaveManifest), BridgeError> {
         let raw = R::encode_snapshot(&self.world);
-        let meta = SnapshotMeta {
+        let meta = self.save_meta();
+        let (manifest, chunks) = encode_snapshot(&raw, &meta, zstd_level)?;
+        let bundle = encode_bundle(&manifest, &chunks, &self.cfg.profile)?;
+        Ok((bundle, manifest))
+    }
+
+    fn save_meta(&self) -> SnapshotMeta {
+        SnapshotMeta {
             save_id: [0u8; 16],
             rule_version: self.cfg.rule_version,
             wasm_hash: self.wasm_hash,
@@ -230,10 +315,28 @@ impl<R: RuleSet> Session<R> {
             } else {
                 None
             },
-        };
-        let (manifest, chunks) = encode_snapshot(&raw, &meta, zstd_level)?;
-        let bundle = encode_bundle(&manifest, &chunks, &self.cfg.profile)?;
-        Ok((bundle, manifest))
+        }
+    }
+
+    /// Start writing a save in pieces, for worlds too large to copy. Joined together, the pieces are
+    /// exactly what [`snapshot_bundle`](Self::snapshot_bundle) gives with the raw codec.
+    pub fn start_save(&self) -> Result<SaveWriter, BridgeError> {
+        let parts = &mut |n, out: &mut Vec<u8>| R::encode_snapshot_part(&self.world, n, out);
+        Ok(SaveWriter::new(
+            &self.save_meta(),
+            &self.cfg.profile,
+            parts,
+        )?)
+    }
+
+    /// The next piece of a save, or `None` when it is complete. Refused if the game has moved on
+    /// since [`start_save`](Self::start_save).
+    pub fn next_save_piece(&self, save: &mut SaveWriter) -> Result<Option<Vec<u8>>, BridgeError> {
+        if (save.manifest().tick, save.manifest().rev) != (self.sched.tick(), self.sched.rev()) {
+            return Err(SnapshotError::Mismatch("save.moved").into());
+        }
+        let parts = &mut |n, out: &mut Vec<u8>| R::encode_snapshot_part(&self.world, n, out);
+        Ok(save.next(parts)?)
     }
 
     /// Validate build pins and restore a session from a bundle made by `snapshot_bundle`.
@@ -245,15 +348,7 @@ impl<R: RuleSet> Session<R> {
         wasm_hash: [u8; 32],
     ) -> Result<Self, BridgeError> {
         let (manifest, chunks) = decode_bundle(bytes, &cfg.profile)?;
-        manifest.check_compatible(
-            SNAPSHOT_SCHEMA,
-            cfg.rule_version,
-            &cfg.pack_hash,
-            Some(&wasm_hash),
-        )?;
-        if manifest.seed != cfg.seed {
-            return Err(SnapshotError::Mismatch("seed").into());
-        }
+        check_pins(&manifest, &cfg, &wasm_hash)?;
         let raw = decode_snapshot(&manifest, &chunks)?;
         let world = R::decode_snapshot(&raw)?;
         Ok(Self {

@@ -118,12 +118,19 @@ mod tests {
         plant.extend(real(0.5).to_le_bytes());
         assert!(a.command(&plant));
         assert!(!a.command(b"rubbish"));
-        assert!(a.save());
-        let save = a.out().to_vec();
+        let mut save = Vec::new();
+        assert!(!a.save_piece(false), "no save was started");
+        assert!(a.save_piece(true));
+        while !a.out().is_empty() {
+            save.extend_from_slice(a.out());
+            assert!(a.save_piece(false));
+        }
         assert!(a.advance(165));
 
         let mut b = Host::<Rules>::new();
-        assert!(b.restore(&n, &save));
+        assert!(b.restore_start(&n));
+        assert!(save.chunks(1_000).all(|p| b.restore_piece(p)));
+        assert!(b.restore_done());
         assert_eq!(b.tick(), 200.0);
         assert!(b.command(&plant));
         assert!(b.advance(165));
@@ -139,7 +146,9 @@ mod tests {
         // A damaged save is refused and the running game stays.
         let mut bad = save.clone();
         *bad.last_mut().unwrap() ^= 1;
-        assert!(!b.restore(&n, &bad));
+        assert!(b.restore_start(&n));
+        assert!(!b.restore_piece(&bad));
+        assert!(!b.restore_done());
         assert_eq!(b.tick(), 365.0);
     }
 }

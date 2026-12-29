@@ -7,11 +7,12 @@
 //! `unsafe` lives only in [`memory`]; the rest of the crate denies it.
 #![deny(unsafe_code)]
 
-use dzygar_bridge::Session;
+use dzygar_bridge::{Restore, Session};
 use dzygar_flow::{Command, RuleSet, TickConfig};
+use dzygar_snapshot::stream::SaveWriter;
 
 /// What a game adds to its [`RuleSet`] to run in a browser. Errors are language-neutral keys.
-pub trait WasmGame: RuleSet {
+pub trait WasmGame: RuleSet + 'static {
     /// Identifies the save format, and is pinned in every save. Keep it when a new build can still
     /// read old saves; change it only when it cannot. The default never blocks a restore, so
     /// `rule_version` and `pack_hash` decide.
@@ -33,6 +34,8 @@ pub trait WasmGame: RuleSet {
 /// One running game plus the last answer, which stays valid until the next call.
 pub struct Host<G: WasmGame> {
     session: Option<Session<G>>,
+    saving: Option<SaveWriter>,
+    restoring: Option<Restore<G>>,
     out: Vec<u8>,
 }
 
@@ -46,6 +49,8 @@ impl<G: WasmGame> Host<G> {
     pub const fn new() -> Self {
         Self {
             session: None,
+            saving: None,
+            restoring: None,
             out: Vec::new(),
         }
     }
@@ -97,21 +102,55 @@ impl<G: WasmGame> Host<G> {
         self.answer(r)
     }
 
-    /// Answer with a checksummed save.
-    pub fn save(&mut self) -> bool {
-        let r = self
-            .live()
-            .and_then(|s| s.snapshot_bundle(0).map(|(b, _)| b).map_err(|e| e.key()));
+    /// Answer with the next piece of a checksummed save; an empty answer means it is complete. `first`
+    /// starts a new save. The game must not advance in between.
+    pub fn save_piece(&mut self, first: bool) -> bool {
+        let r = (|| {
+            let session = self.session.as_ref().ok_or("wasm.notStarted")?;
+            if first {
+                self.saving = Some(session.start_save().map_err(|e| e.key())?);
+            }
+            let save = self.saving.as_mut().ok_or("wasm.notSaving")?;
+            let piece = session.next_save_piece(save).map_err(|e| e.key())?;
+            if piece.is_none() {
+                self.saving = None;
+            }
+            Ok(piece.unwrap_or_default())
+        })();
         self.answer(r)
     }
 
-    /// Replace the running game with a saved one. The running game stays if the save is refused.
-    pub fn restore(&mut self, init: &[u8], save: &[u8]) -> bool {
-        let r = G::config(init).and_then(|cfg| {
-            let s = Session::restore_bundle(save, cfg, G::SAVE_BUILD).map_err(|e| e.key())?;
-            self.session = Some(s);
-            Ok(Vec::new())
+    /// Start reading a save. The running game stays until [`restore_done`](Self::restore_done).
+    pub fn restore_start(&mut self, init: &[u8]) -> bool {
+        let r = G::config(init).map(|cfg| {
+            self.restoring = Some(Restore::new(cfg, G::SAVE_BUILD));
+            Vec::new()
         });
+        self.answer(r)
+    }
+
+    pub fn restore_piece(&mut self, bytes: &[u8]) -> bool {
+        let r = match &mut self.restoring {
+            None => Err("wasm.notRestoring"),
+            Some(r) => r.push(bytes).map(|()| Vec::new()).map_err(|e| e.key()),
+        };
+        if r.is_err() {
+            self.restoring = None;
+        }
+        self.answer(r)
+    }
+
+    /// Switch to the restored game, if all of it arrived intact.
+    pub fn restore_done(&mut self) -> bool {
+        let r = self
+            .restoring
+            .take()
+            .ok_or("wasm.notRestoring")
+            .and_then(|r| {
+                self.session = Some(r.finish().map_err(|e| e.key())?);
+                self.saving = None;
+                Ok(Vec::new())
+            });
         self.answer(r)
     }
 
@@ -182,8 +221,13 @@ macro_rules! export_game {
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn dz_save() -> u32 {
-            DZYGAR_HOST.with_borrow_mut(|h| h.save()) as u32
+        pub extern "C" fn dz_save(first: u32) -> u32 {
+            DZYGAR_HOST.with_borrow_mut(|h| h.save_piece(first != 0)) as u32
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn dz_restore_done() -> u32 {
+            DZYGAR_HOST.with_borrow_mut(|h| h.restore_done()) as u32
         }
 
         #[unsafe(no_mangle)]
@@ -216,17 +260,19 @@ macro_rules! export_game {
         }
 
         /// # Safety
-        /// Both buffers must come from `dz_lend` with the same lengths; they are freed here.
+        /// The buffer must come from `dz_lend` with the same length; it is freed here.
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn dz_restore(
-            init: *mut u8,
-            init_len: usize,
-            save: *mut u8,
-            save_len: usize,
-        ) -> u32 {
-            let init = unsafe { $crate::memory::take(init, init_len) };
-            let save = unsafe { $crate::memory::take(save, save_len) };
-            DZYGAR_HOST.with_borrow_mut(|h| h.restore(&init, &save)) as u32
+        pub unsafe extern "C" fn dz_restore_start(ptr: *mut u8, len: usize) -> u32 {
+            let init = unsafe { $crate::memory::take(ptr, len) };
+            DZYGAR_HOST.with_borrow_mut(|h| h.restore_start(&init)) as u32
+        }
+
+        /// # Safety
+        /// The buffer must come from `dz_lend` with the same length; it is freed here.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn dz_restore_piece(ptr: *mut u8, len: usize) -> u32 {
+            let bytes = unsafe { $crate::memory::take(ptr, len) };
+            DZYGAR_HOST.with_borrow_mut(|h| h.restore_piece(&bytes)) as u32
         }
     };
 }

@@ -200,6 +200,12 @@ impl core::fmt::Display for SimError {
 
 impl std::error::Error for SimError {}
 
+/// Builds a world from snapshot bytes that arrive in pieces, cut anywhere.
+pub trait SnapshotLoader<W> {
+    fn push(&mut self, bytes: &[u8]) -> Result<(), SimError>;
+    fn finish(self: Box<Self>) -> Result<W, SimError>;
+}
+
 /// The one interface a game implements to run on Dzygar.
 ///
 /// `plan_phase` returns only active / dirty / due shards in ascending shard order (for example
@@ -282,6 +288,22 @@ pub trait RuleSet {
     /// Rebuild a world from [`encode_snapshot`](Self::encode_snapshot) bytes.
     fn decode_snapshot(_bytes: &[u8]) -> Result<Self::World, SimError> {
         Err(SimError::Unsupported("sim.snapshot"))
+    }
+
+    /// Append part `n` of the same bytes as [`encode_snapshot`](Self::encode_snapshot), so a large
+    /// world is saved without a second copy in memory; `false` when there is no such part. The
+    /// default gives everything as part 0. Asked twice, a part must give the same bytes.
+    fn encode_snapshot_part(world: &Self::World, n: u32, out: &mut Vec<u8>) -> bool {
+        if n == 0 {
+            out.extend(Self::encode_snapshot(world));
+        }
+        n == 0
+    }
+
+    /// Reads a snapshot in pieces, without holding all of it. The default (`None`) collects the
+    /// pieces and calls [`decode_snapshot`](Self::decode_snapshot).
+    fn snapshot_loader() -> Option<Box<dyn SnapshotLoader<Self::World>>> {
+        None
     }
 
     /// Canonical hash = xxh3-128 over LE column bytes + tick + rev + pack_hash + rule_version (D7).
