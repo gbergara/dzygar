@@ -15,27 +15,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Format
-        run: cargo fmt --check
-      - name: Clippy (workspace)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Tests
-        run: cargo test --workspace
-      - name: Build for WebAssembly
-        run: cargo check --workspace --target wasm32-unknown-unknown
-      - name: Same results in JavaScript and native
-        run: |
-          cargo build -p dzygar-wasm --example orchard --release --target wasm32-unknown-unknown
-          node scripts/wasmCheck.mjs
+    uses: ./.github/workflows/ci.yml
 
   release:
     needs: test
