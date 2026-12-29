@@ -25,7 +25,7 @@ writeFileSync('Cargo.toml', cargo);
 let lock = readFileSync('Cargo.lock', 'utf8');
 for (const name of [
   'dzygar-core', 'dzygar-world', 'dzygar-flow', 'dzygar-events', 'dzygar-ai',
-  'dzygar-proto', 'dzygar-snapshot', 'dzygar-bridge', 'dzygar-demo',
+  'dzygar-proto', 'dzygar-snapshot', 'dzygar-bridge', 'dzygar-demo', 'dzygar-decimal', 'dzygar-wasm',
 ]) {
   const re = new RegExp(`(name = "${name}"\\nversion = ")[^"]+(")`);
   if (!re.test(lock)) {

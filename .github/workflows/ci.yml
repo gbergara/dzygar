@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags: the interface is compared with the latest release
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -34,6 +36,17 @@ jobs:
         run: cargo test -p dzygar-demo
       - name: Build for WebAssembly
         run: cargo check --workspace --target wasm32-unknown-unknown
+      - name: Same results in JavaScript and native
+        run: |
+          cargo build -p dzygar-wasm --example orchard --release --target wasm32-unknown-unknown
+          node scripts/wasmCheck.mjs
+      - name: Interface is compatible with the latest release
+        run: |
+          cargo install cargo-semver-checks --version 0.52.0 --locked
+          base=$(git describe --tags --abbrev=0 --match 'v*')
+          for c in core world flow events ai proto snapshot bridge; do
+            cargo semver-checks --package "dzygar-$c" --baseline-rev "$base" --release-type minor
+          done
       - name: Boundary check — no game code or Redline markers in the kernel
         run: |
           set -euo pipefail

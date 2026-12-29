@@ -42,6 +42,8 @@ It is **not** a renderer, UI toolkit, content pack library, database or server. 
 | `dzygar-proto` | Protocol payloads and binary `WorldDelta` encoding/decoding |
 | `dzygar-snapshot` | Chunked saves, manifests, BLAKE3 verification, bundles and codecs |
 | `dzygar-bridge` | Game-agnostic `Session` over advance / delta / snapshot / restore |
+| `dzygar-decimal` | *Optional.* 64-bit decimals that are never NaN or infinite, with `exp`, `ln`, `pow` that give the same bits everywhere |
+| `dzygar-wasm` | *Optional.* Browser host for a `Session` and a small JavaScript loader; no binding generator |
 | `dzygar-demo` | Boundary-proof sample game using only the crates above |
 
 ## Use it in a game
@@ -73,13 +75,42 @@ cargo test -p dzygar-demo
 cargo check --workspace --target wasm32-unknown-unknown
 ```
 
+### Decimals
+
+The kernel itself uses whole numbers only. A game whose rules need decimals adds `dzygar-decimal` and stores `Real` values or `Reals` columns; a game that doesn't never compiles it.
+
+### Running in a browser
+
+Implement `dzygar_wasm::WasmGame` next to your `RuleSet`, call `export_game!(MyRules)` in a `cdylib` crate, and load it with `crates/dzygar-wasm/js/dzygar.mjs`:
+
+```js
+const game = await loadDzygar(await (await fetch("game.wasm")).arrayBuffer());
+game.start(settings);
+game.advance(1);
+const save = game.save();
+```
+
+`crates/dzygar-wasm/examples/orchard.rs` is a complete example.
+
+### Very large worlds
+
+Two optional `RuleSet` hooks help when a world has hundreds of thousands of rows: `run_in_place` updates columns without building patches, and `hash_due` hashes the state less often than every tick.
+
 ## Determinism rules
 
-- State, hashes and decisions use no floats, wall clock or locale.
+- State, hashes and decisions use no wall clock or locale, and no floats except `dzygar-decimal` values, whose results are pinned to the bit.
 - Patches merge in ascending shard order; `parallel` may change the schedule only, never the result.
 - `GameProfile` settings are part of a game's format identity. Changing a marker, hash label or calendar epoch is a save-format change unless the game supplies a migration.
 - Saves pin schema, rule version, pack hash and wasm/build hash; a mismatched build refuses a silent restore.
 - Telemetry (timings, counters) never enters state hashes.
+
+## Backwards compatibility
+
+Games with players' saves depend on this kernel, so within a major version:
+
+- Code written for an older release still compiles. New trait methods have defaults, and new features are new crates, functions or methods. CI compares the public interface with the latest release.
+- Saves, deltas, hashes, random numbers and rounding stay the same to the byte. `crates/dzygar-demo/tests/compat.rs` reads files written by v0.1.0; never regenerate them.
+- Anything that can't meet this needs a major version and a migration.
 
 ## Versioning
 

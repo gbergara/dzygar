@@ -1,0 +1,22 @@
+[package]
+name = "dzygar-wasm"
+description = "Dzygar optional module: browser host for one Session, with a small JavaScript loader. No binding generator needed."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+dzygar-bridge = { path = "../dzygar-bridge" }
+dzygar-flow = { path = "../dzygar-flow" }
+
+[dev-dependencies]
+dzygar-core = { path = "../dzygar-core" }
+dzygar-decimal = { path = "../dzygar-decimal" }
+dzygar-snapshot = { path = "../dzygar-snapshot" }
+dzygar-world = { path = "../dzygar-world" }
+
+[[example]]
+name = "orchard"
+crate-type = ["cdylib"]
