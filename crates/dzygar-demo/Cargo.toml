@@ -11,3 +11,7 @@ license.workspace = true
 dzygar-core = { path = "../dzygar-core" }
 dzygar-world = { path = "../dzygar-world" }
 dzygar-flow = { path = "../dzygar-flow" }
+
+[dev-dependencies]
+dzygar-proto = { path = "../dzygar-proto" }
+dzygar-snapshot = { path = "../dzygar-snapshot" }

@@ -239,6 +239,25 @@ pub trait RuleSet {
         cx: &TickCtx,
     ) -> MergeOutcome;
 
+    /// Optional fast path for a phase whose rows don't depend on each other: update the world's
+    /// columns directly, without building and copying patches. Return `None` (the default) to use
+    /// plan → eval → merge. A phase must always give the same result as the ordinary path would;
+    /// it runs on one thread, also under `parallel`.
+    fn run_in_place(
+        _world: &mut Self::World,
+        _phase: usize,
+        _cx: &TickCtx,
+    ) -> Option<MergeOutcome> {
+        None
+    }
+
+    /// Whether this tick's report carries a state hash. The default hashes every tick. A game with a
+    /// very large world can hash, say, once a month: the other reports then hold zeros, and
+    /// `Session::state_hash` still works on any day.
+    fn hash_due(_cx: &TickCtx) -> bool {
+        true
+    }
+
     /// Validate and apply one ordered command at the tick boundary (contract D6).
     fn apply_command(
         _world: &mut Self::World,

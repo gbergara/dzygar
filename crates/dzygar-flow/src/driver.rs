@@ -7,6 +7,8 @@
 //! → delta frame from dirty sets → canonical hash → commit (rev++, tick++, game clears dirty state)
 //! ```
 
+use dzygar_core::hash::StateHash;
+
 use crate::command::CommandQueue;
 use crate::rule::{PhaseWrites, RuleSet, SimError, TickConfig, TickCtx, TickReport};
 use crate::scheduler::Scheduler;
@@ -25,6 +27,13 @@ pub fn run_phase<R: RuleSet>(
         return Err(SimError::PhaseOutOfRange(phase));
     }
     let started = now_nanos();
+    if let Some(outcome) = R::run_in_place(world, phase, cx) {
+        let nanos = now_nanos().saturating_sub(started);
+        return Ok(PhaseWrites {
+            cost: crate::rule::PhaseCost { nanos, units: 1 },
+            outcome,
+        });
+    }
     let plan = R::plan_phase(world, phase, cx);
     let units = plan.len() as u32;
     // `eval_shard` only sees `&R::World`; the borrow ends before the single-writer merge.
@@ -101,7 +110,11 @@ pub fn advance_tick_with_delta<R: RuleSet>(
     R::encode_delta(world, &cx, &mut delta);
     report.delta_bytes = delta.len() as u32;
 
-    let hash = R::canonical_hash(world, &cx);
+    let hash = if R::hash_due(&cx) {
+        R::canonical_hash(world, &cx)
+    } else {
+        StateHash::default()
+    };
     sched.commit::<R>(world, &cx, hash);
     report.hash = hash;
     report.phases = *sched.costs();

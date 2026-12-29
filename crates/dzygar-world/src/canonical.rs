@@ -70,15 +70,24 @@ impl CanonicalState for Vec<[u8; 3]> {
     }
 }
 
+/// Values gathered per hasher call.
+const BLOCK: usize = 128;
+
 // Compact packed forms for the hot primitive columns: length once, then raw LE bytes.
 macro_rules! impl_packed_vec {
     ($($t:ty),*) => {$(
         impl CanonicalState for Vec<$t> {
             #[inline]
             fn write_canonical(&self, w: &mut CanonicalHasher) {
+                const SIZE: usize = size_of::<$t>();
                 w.write_u64(self.len() as u64);
-                for v in self {
-                    w.update(&v.to_le_bytes());
+                // Same byte stream as one update per value, in far fewer hasher calls.
+                let mut buf = [0u8; BLOCK * 8];
+                for block in self.chunks(BLOCK) {
+                    for (v, b) in block.iter().zip(buf.chunks_exact_mut(SIZE)) {
+                        b.copy_from_slice(&v.to_le_bytes());
+                    }
+                    w.update(&buf[..block.len() * SIZE]);
                 }
             }
         }
@@ -91,9 +100,14 @@ macro_rules! impl_packed_newtype_vec {
         impl CanonicalState for Vec<$t> {
             #[inline]
             fn write_canonical(&self, w: &mut CanonicalHasher) {
+                const SIZE: usize = size_of::<$t>();
                 w.write_u64(self.len() as u64);
-                for v in self {
-                    v.write_canonical(w);
+                let mut buf = [0u8; BLOCK * 8];
+                for block in self.chunks(BLOCK) {
+                    for (v, b) in block.iter().zip(buf.chunks_exact_mut(SIZE)) {
+                        b.copy_from_slice(&v.0.to_le_bytes());
+                    }
+                    w.update(&buf[..block.len() * SIZE]);
                 }
             }
         }
@@ -141,6 +155,26 @@ mod tests {
         let a: Vec<i64> = vec![1, -2, 3];
         let b: Vec<i64> = vec![1, -2, 3];
         assert_eq!(write_hash(&a), write_hash(&b));
+    }
+
+    #[test]
+    fn blocks_hash_like_one_value_at_a_time() {
+        for n in [0i64, 1, 127, 128, 129, 1_000] {
+            let ints: Vec<i64> = (0..n).map(|i| i * i - 7).collect();
+            let small: Vec<i32> = (0..n).map(|i| i as i32 - 50).collect();
+            let money: Vec<dzygar_core::Cents> =
+                ints.iter().map(|v| dzygar_core::Cents(*v)).collect();
+            let mut one_by_one = CanonicalHasher::new();
+            one_by_one.write_u64(n as u64);
+            ints.iter().for_each(|v| one_by_one.write_i64(*v));
+            let mut one_by_one_small = CanonicalHasher::new();
+            one_by_one_small.write_u64(n as u64);
+            small.iter().for_each(|v| one_by_one_small.write_i32(*v));
+            let want = one_by_one.finish();
+            assert_eq!(write_hash(&ints), want);
+            assert_eq!(write_hash(&money), want);
+            assert_eq!(write_hash(&small), one_by_one_small.finish());
+        }
     }
 
     #[test]
